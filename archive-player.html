@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TV 90 - player do Internet Archive</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+</style>
+</head>
+<body>
+<video id="v" playsinline webkit-playsinline preload="auto"></video>
+<script>
+/* Imita o player do YouTube para a TV 90: recebe os mesmos comandos (postMessage) e devolve os mesmos
+   eventos (onStateChange, infoDelivery, onError), mas toca um arquivo de vídeo do Internet Archive. */
+(function () {
+  var q = new URLSearchParams(location.search), v = document.getElementById('v');
+  var id = q.get('tv90ia') || '', src = q.get('u') || '', start = Math.max(0, +q.get('start') || 0);
+  var state = -1, errored = false;
+
+  function post(o) { try { parent.postMessage({ tv90ytEvent: JSON.stringify(o) }, '*'); } catch (e) {} }
+  function setState(s) { if (s !== state) { state = s; post({ event: 'onStateChange', info: s }); } }
+  function info() {
+    var i = { currentTime: v.currentTime || 0, playerState: state, volume: Math.round(v.volume * 100), muted: v.muted, videoData: { video_id: id } };
+    if (v.duration > 0 && isFinite(v.duration)) i.duration = v.duration;
+    if (errored) i.errorCode = 150;
+    return i;
+  }
+
+  v.addEventListener('loadedmetadata', function () {
+    if (start > 0 && v.duration > start + 1) { try { v.currentTime = start; } catch (e) {} }
+    post({ event: 'onReady' });
+  });
+  v.addEventListener('playing', function () { setState(1); });
+  v.addEventListener('pause', function () { if (!v.ended) setState(2); });
+  v.addEventListener('waiting', function () { setState(3); });
+  v.addEventListener('ended', function () { setState(0); });
+  v.addEventListener('error', function () { errored = true; post({ event: 'onError', info: 150 }); });
+
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (x) { return; } }
+    if (!d || d.event !== 'command') return;
+    var a = d.args || [];
+    switch (d.func) {
+      case 'playVideo': var p = v.play(); if (p && p.catch) p.catch(function () {}); break;
+      case 'pauseVideo': case 'stopVideo': v.pause(); break;
+      case 'seekTo': if (isFinite(+a[0])) { try { v.currentTime = +a[0]; } catch (x) {} } break;
+      case 'setVolume': v.volume = Math.max(0, Math.min(1, (+a[0] || 0) / 100)); break;
+      case 'mute': v.muted = true; break;
+      case 'unMute': v.muted = false; break;
+      case 'getDuration': post({ event: 'infoDelivery', info: info() }); break;
+    }
+  });
+
+  setInterval(function () { post({ event: 'infoDelivery', info: info() }); }, 500);
+  v.muted = q.get('mute') === '1';
+  v.src = src;
+  var pr = v.play();
+  if (pr && pr.catch) pr.catch(function () { v.muted = true; var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); });
+})();
+</script>
+</body>
+</html>

@@ -11958,7 +11958,7 @@ function currentPeriodCode(at) {
 
 function videoEligible(v, mode, referenceTime) {
   if (!v || typeof v !== 'object') return false;
-  if (tv90IsInterval(v)) return false; // intervalos só entram entre programas
+  if (tv90IsInterval(v) || tv90IsExtra(v)) return false; // intervalos e extras só entram entre programas
   if (v.c90) return true;
   if (mode === 'PADRAO') return true;
   if (mode === 'KIDS') return v.kids === true;
@@ -12215,15 +12215,24 @@ function sorteiaAposFimBase(chIdx, exclIdx, referenceTime) {
   return sorteiaDoCanal(chIdx, exclIdx);
 }
 
-// ---- TV90: intervalo entre programas e partes em sequência ----
+// ---- TV90: intervalo entre programas, partes em sequência e vídeos extra ----
 // Entre programas diferentes toca um comercial do próprio canal (qualquer duração).
 // Se o programa tem "Parte N", a Parte N+1 vem em seguida, com um intervalo de até 10 min no meio.
+// Vídeos "extra" (ex.: uma playlist sorteada) entram a cada N programas completos do canal.
 const TV90_INTERVAL_MAX_SEC = 600;
-const TV90_PART_RE = /\b(?:parte|part|pt)\.?\s*0*(\d{1,2})(?:\s*(?:\/|de)\s*\d{1,2})?/i;
+const TV90_ORDINAIS = { primeira: 1, segunda: 2, terceira: 3, quarta: 4, quinta: 5 };
+const TV90_PART_RE = /\b(?:(?:parte|part|pt)\.?\s*0*(\d{1,2})(?:\s*(?:\/|de)\s*\d{1,2})?|(primeira|segunda|terceira|quarta|quinta)\s+parte\b)/i;
 const tv90LastProgram = new Map();
+const tv90ProgCount = new Map();
+const tv90ExtraDue = new Map();
+const tv90LastExtra = new Map();
 
 function tv90IsInterval(v) {
   return !!v && typeof v === 'object' && (v.intervalo === true || /^intervalos?\b/i.test(String(v.show_name || '')));
+}
+
+function tv90IsExtra(v) {
+  return !!v && typeof v === 'object' && v.extra === true;
 }
 
 function tv90PartInfo(v) {
@@ -12232,7 +12241,7 @@ function tv90PartInfo(v) {
     const t = String(v.title || '');
     const m = t.match(TV90_PART_RE);
     v.__part = m ? {
-      n: parseInt(m[1], 10),
+      n: m[1] ? parseInt(m[1], 10) : TV90_ORDINAIS[String(m[2]).toLowerCase()],
       base: String(v.show_name || '').toLowerCase() + '|' + t.replace(TV90_PART_RE, ' ').toLowerCase().replace(/[^a-z0-9\u00e0-\u00fa]+/g, ' ').trim()
     } : null;
   }
@@ -12249,7 +12258,7 @@ function tv90FindPart(chIdx, info, n) {
   for (let i = 0; i < ch.videos.length; i++) {
     const v = ch.videos[i];
     const p = tv90PartInfo(v);
-    if (p && p.n === n && p.base === info.base && !tv90IsInterval(v) && tv90Usable(chIdx, i)) return v;
+    if (p && p.n === n && p.base === info.base && !tv90IsInterval(v) && !tv90IsExtra(v) && tv90Usable(chIdx, i)) return v;
   }
   return undefined;
 }
@@ -12265,6 +12274,31 @@ function tv90PickInterval(chIdx, maxSec) {
   return pool.length ? pool[Math.floor(Math.random() * pool.length)] : undefined;
 }
 
+function tv90ExtraEvery(chIdx) {
+  const ch = CHANNELS[chIdx];
+  if (ch && ch.videos) for (let i = 0; i < ch.videos.length; i++) {
+    const v = ch.videos[i];
+    if (tv90IsExtra(v) && v.a_cada > 0) return v.a_cada | 0;
+  }
+  return 2;
+}
+
+function tv90PickExtra(chIdx) {
+  const ch = CHANNELS[chIdx];
+  if (!ch || !ch.videos) return undefined;
+  const pool = [];
+  for (let i = 0; i < ch.videos.length; i++) {
+    const v = ch.videos[i];
+    if (tv90IsExtra(v) && tv90Usable(chIdx, i) && !isKnownUnavailableBroadcastVideo(v)) pool.push(v);
+  }
+  if (!pool.length) return undefined;
+  const last = tv90LastExtra.get(chIdx);
+  const opts = pool.length > 1 ? pool.filter((v) => v.id !== last) : pool;
+  const pick = opts[Math.floor(Math.random() * opts.length)];
+  tv90LastExtra.set(chIdx, pick.id);
+  return pick;
+}
+
 // Sorteios de programa sempre começam pela Parte 1 de uma sequência.
 function sorteiaDoCanal(chIdx, exclIdx, options) {
   const v = sorteiaDoCanalBase(chIdx, exclIdx, options);
@@ -12276,14 +12310,30 @@ function sorteiaAposFim(chIdx, exclIdx, referenceTime) {
   const ch = CHANNELS[chIdx];
   const cur = ch && ch.videos && ch.videos[exclIdx];
   if (!cur) return sorteiaAposFimBase(chIdx, exclIdx, referenceTime);
-  if (!tv90IsInterval(cur)) {
+  if (!tv90IsInterval(cur) && !tv90IsExtra(cur)) {
     tv90LastProgram.set(chIdx, exclIdx);
     const info = tv90PartInfo(cur);
     const nextPart = info && tv90FindPart(chIdx, info, info.n + 1);
+    if (!nextPart) {
+      const n = (tv90ProgCount.get(chIdx) || 0) + 1;
+      tv90ProgCount.set(chIdx, n);
+      if (n % tv90ExtraEvery(chIdx) === 0) tv90ExtraDue.set(chIdx, true);
+    }
     // Entre partes do mesmo programa: só intervalos de até 10 min.
     // Entre programas diferentes: qualquer comercial, de qualquer duração.
     const iv = tv90PickInterval(chIdx, nextPart ? TV90_INTERVAL_MAX_SEC : Infinity);
-    return iv || nextPart || sorteiaAposFimBase(chIdx, exclIdx, referenceTime);
+    if (iv) return iv;
+    if (!nextPart && tv90ExtraDue.get(chIdx)) {
+      tv90ExtraDue.set(chIdx, false);
+      const ex = tv90PickExtra(chIdx);
+      if (ex) return ex;
+    }
+    return nextPart || sorteiaAposFimBase(chIdx, exclIdx, referenceTime);
+  }
+  if (tv90IsInterval(cur) && tv90ExtraDue.get(chIdx)) {
+    tv90ExtraDue.set(chIdx, false);
+    const ex = tv90PickExtra(chIdx);
+    if (ex) return ex;
   }
   const lastIdx = tv90LastProgram.get(chIdx);
   const last = lastIdx !== undefined ? ch.videos[lastIdx] : undefined;
@@ -12992,6 +13042,7 @@ function showStatic(on) {
  * Keep controls: '0' below so TV90's custom interface remains unchanged.
  */
 function buildYouTubeUrl(videoId, startSec) {
+  if (tv90IsIaId(videoId)) return tv90IaUrl(videoId, startSec);
   const params = new URLSearchParams({
     autoplay: '1',
     start: String(startSec),
@@ -13013,6 +13064,25 @@ function buildYouTubeUrl(videoId, startSec) {
   }
   if (volume === 0) params.set('mute', '1');
   return `https://www.youtube.com/embed/${videoId}?${params.toString()}`;
+}
+// ---- Internet Archive: vídeos com campo "ia" no catálogo tocam por um player HTML5 local ----
+const TV90_IA_MAP = (function() {
+  const m = {};
+  try {
+    (window.TV90_LIBRARY_JSON.channels || []).forEach((c) => (c.videos || []).forEach((v) => {
+      if (v && v.ia && v.id) m[v.id] = 'https://archive.org/download/' + String(v.ia).split('/').map(encodeURIComponent).join('/');
+    }));
+  } catch (e) {}
+  return m;
+})();
+
+function tv90IsIaId(id) {
+  return !!(id && TV90_IA_MAP[id]);
+}
+
+function tv90IaUrl(id, startSec) {
+  return 'archive-player.html?tv90ia=' + encodeURIComponent(id) + '&u=' + encodeURIComponent(TV90_IA_MAP[id]) +
+    '&start=' + Math.max(0, Math.floor(+startSec || 0)) + (typeof volume !== 'undefined' && volume === 0 ? '&mute=1' : '');
 }
 const buildYouTubeUrlRaw = buildYouTubeUrl;
 const ytRatioCache = {};
@@ -13144,6 +13214,16 @@ try {
 } catch (e) {}
 
 function ytSetSrc(iframe, url) {
+  try {
+    const mia = /[?&]tv90ia=([^&]+)/.exec(url);
+    if (mia) {
+      iframe.dataset.tv90Vid = decodeURIComponent(mia[1]);
+      iframe.dataset.tv90Ia = '1';
+    } else {
+      delete iframe.dataset.tv90Vid;
+      delete iframe.dataset.tv90Ia;
+    }
+  } catch (e) {}
   ytRatioStart('');
   if (typeof CAST_BRAIN !== 'undefined' && CAST_BRAIN) {
     iframe.dataset.castSrc = url;
@@ -13177,6 +13257,10 @@ function ytPodeReusar() {
 
 function ytTrocaNoPlayer(id, start) {
   const f = document.getElementById('ytplayer');
+  if (tv90IsIaId(id) || (f.dataset && f.dataset.tv90Ia === '1')) {
+    ytSetSrc(f, buildYouTubeUrl(id, Math.max(0, Math.floor(start || 0))));
+    return;
+  }
   f.dataset.tv90Vid = id;
   _ytStaleUntil = Date.now() + 700;
   sendYTCommand('loadVideoById', [{
@@ -14713,7 +14797,7 @@ function loadCurrentChannel() {
       sendYTCommand('getDuration');
     }
   }, 3000);
-  const slowMs = _castBrainNoDraw ? 20000 : ((typeof document !== 'undefined' && document.body.classList.contains('sala-tv')) ? 12000 : 9000);
+  const slowMs = tv90IsIaId(videoBeingLoaded) ? 40000 : (_castBrainNoDraw ? 20000 : ((typeof document !== 'undefined' && document.body.classList.contains('sala-tv')) ? 12000 : 9000));
   const chkStart = () => {
     if (videoStartedPlaying || !powered || loadSeq !== _loadSeq || state.isCorujaoVideo ||
       activePlaybackVideoId(currentChannel) !== videoBeingLoaded) return;
@@ -15248,6 +15332,17 @@ function tv90CorrectEmbedStartIfNeeded(reportedTime, nowMs) {
 }
 
 window.addEventListener('message', (e) => {
+  if (typeof CAST_BRAIN !== 'undefined' && CAST_BRAIN) return;
+  const d = e.data;
+  if (!d || typeof d !== 'object' || typeof d.tv90ytEvent !== 'string') return;
+  const cur = document.getElementById('ytplayer');
+  if (!cur || e.source !== cur.contentWindow) return;
+  window.dispatchEvent(new MessageEvent('message', {
+    data: d.tv90ytEvent,
+    origin: 'https://www.youtube.com'
+  }));
+});
+window.addEventListener('message', (e) => {
   if (!e.origin || (e.origin.indexOf('youtube') === -1 && e.origin.indexOf('youtu.be') === -1)) return;
   if (typeof e.data !== 'string' && !(e.data && typeof e.data === 'object')) return;
   if (_pre && e.source && e.source === _pre.el.contentWindow) {
@@ -15515,7 +15610,7 @@ function preMake() {
   }
   preKill();
   const plan = prePlan();
-  if (!plan || !plan.id) return;
+  if (!plan || !plan.id || tv90IsIaId(plan.id)) return;
   const el = document.createElement('iframe');
   el.className = 'tv90-pre';
   el.setAttribute('aria-hidden', 'true');
@@ -15640,7 +15735,7 @@ function preBoot() {
       st.startWallTime = isRealisticBroadcastChannel(currentChannel) ? (broadcastTimelineEpoch || Date.now()) : Date.now();
     }
     const id = typeof v === 'string' ? v : v.id;
-    if (!id) return;
+    if (!id || tv90IsIaId(id)) return;
     const start = Math.max(0, Math.floor(currentVideoTimeOf(currentChannel)));
     const el = document.createElement('iframe');
     el.className = 'tv90-pre';
