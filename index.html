@@ -91,6 +91,13 @@ if (/[?&]cast(=|&|$)/.test(location.search) && window.top === window) {
   <script src="./tv90_lista_completa.js">
   </script>
   <script>
+    // Sem catálogo gerado na pasta (ou vazio): usa o catálogo original em catalogo_base/.
+    if (!(window.TV90_LIBRARY_JSON && Array.isArray(window.TV90_LIBRARY_JSON.channels) && window.TV90_LIBRARY_JSON.channels.length)) {
+      console.warn('[TV 90] tv90_lista_completa.js não encontrado: usando catalogo_base/. Rode tv90-add-channels.py para gerar o catálogo com os canais novos.');
+      document.write('<script src="./catalogo_base/tv90_lista_completa.js"><\/script>');
+    }
+  </script>
+  <script>
    (function() {
   // The JS bundle is the offline-capable source. On HTTP/HTTPS, JSON remains
   // a fallback for deployments that have not copied the generated JS bundle.

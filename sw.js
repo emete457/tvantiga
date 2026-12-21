@@ -1,6 +1,6 @@
-const V = 'tv90-v5';
-const SHELL = ['./', './index.html', './tv90_lista_completa.js', './manifest.webmanifest', './archive-player.html', './icon-192.png', './icon-512.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+const V = 'tv90-v6';
+const SHELL = ['./', './index.html', './tv90_lista_completa.js', './catalogo_base/tv90_lista_completa.js', './manifest.webmanifest', './archive-player.html', './icon-192.png', './icon-512.png'];
+self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => Promise.allSettled(SHELL.map(u => c.add(u)))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 // Só arquivos do próprio app passam pelo cache; o YouTube sempre vai direto à rede.
 self.addEventListener('fetch', e => {
