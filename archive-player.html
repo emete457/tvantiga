@@ -17,7 +17,33 @@
 (function () {
   var q = new URLSearchParams(location.search), v = document.getElementById('v');
   var id = q.get('tv90ia') || '', src = q.get('u') || '', start = Math.max(0, +q.get('start') || 0);
-  var state = -1, errored = false;
+  var state = -1, errored = false, segurando = null, pausadoPeloApp = false;
+
+  // segundos já baixados à frente do ponto atual
+  function folga() {
+    for (var i = 0; i < v.buffered.length; i++)
+      if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) return v.buffered.end(i) - v.currentTime;
+    return 0;
+  }
+  function tocar() {
+    if (pausadoPeloApp) return;
+    var p = v.play();
+    if (p && p.catch) p.catch(function (e) {
+      if (e && e.name === 'NotAllowedError') { v.muted = true; var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); }
+    });
+  }
+  function soltar() { if (segurando) { clearInterval(segurando); segurando = null; } }
+  // Em vez de engasgar a cada segundo, espera juntar 'alvo' segundos de vídeo (ou desiste de esperar após maxMs).
+  function segurar(alvo, maxMs) {
+    if (segurando || pausadoPeloApp) return;
+    var inicio = Date.now();
+    setState(3);
+    segurando = setInterval(function () {
+      var f = folga();
+      if (f >= alvo || (v.duration > 0 && v.currentTime + f >= v.duration - 0.5) || Date.now() - inicio > maxMs) { soltar(); tocar(); }
+    }, 300);
+    v.pause();
+  }
 
   function post(o) { try { parent.postMessage({ tv90ytEvent: JSON.stringify(o) }, '*'); } catch (e) {} }
   function setState(s) { if (s !== state) { state = s; post({ event: 'onStateChange', info: s }); } }
@@ -33,8 +59,8 @@
     post({ event: 'onReady' });
   });
   v.addEventListener('playing', function () { setState(1); });
-  v.addEventListener('pause', function () { if (!v.ended) setState(2); });
-  v.addEventListener('waiting', function () { setState(3); });
+  v.addEventListener('pause', function () { if (!v.ended && !segurando) setState(2); });
+  v.addEventListener('waiting', function () { if (state === 1 && !v.seeking) segurar(10, 20000); else setState(3); });
   v.addEventListener('ended', function () { setState(0); });
   v.addEventListener('error', function () { errored = true; post({ event: 'onError', info: 150 }); });
 
@@ -44,9 +70,11 @@
     if (!d || d.event !== 'command') return;
     var a = d.args || [];
     switch (d.func) {
-      case 'playVideo': var p = v.play(); if (p && p.catch) p.catch(function () {}); break;
-      case 'pauseVideo': case 'stopVideo': v.pause(); break;
-      case 'seekTo': if (isFinite(+a[0])) { try { v.currentTime = +a[0]; } catch (x) {} } break;
+      case 'playVideo': pausadoPeloApp = false; if (!segurando) tocar(); break;
+      case 'pauseVideo': case 'stopVideo': pausadoPeloApp = true; soltar(); v.pause(); setState(2); break;
+      case 'seekTo':  // diferenças pequenas não valem recomeçar o download
+        if (isFinite(+a[0]) && !v.seeking && Math.abs(+a[0] - v.currentTime) > 8) { try { v.currentTime = +a[0]; } catch (x) {} }
+        break;
       case 'setVolume': v.volume = Math.max(0, Math.min(1, (+a[0] || 0) / 100)); break;
       case 'mute': v.muted = true; break;
       case 'unMute': v.muted = false; break;
@@ -57,8 +85,9 @@
   setInterval(function () { post({ event: 'infoDelivery', info: info() }); }, 500);
   v.muted = q.get('mute') === '1';
   v.src = src;
-  var pr = v.play();
-  if (pr && pr.catch) pr.catch(function () { v.muted = true; var p2 = v.play(); if (p2 && p2.catch) p2.catch(function () {}); });
+  v.load();
+  // começa só com alguns segundos prontos; no iPhone o navegador não baixa antes do play, por isso o limite de 6 s
+  segurar(6, 6000);
 })();
 </script>
 </body>
